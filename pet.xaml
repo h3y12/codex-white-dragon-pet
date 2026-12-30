@@ -3,7 +3,8 @@
  <Grid x:Name="Root" Background="Transparent" TextElement.FontFamily="Microsoft YaHei UI" TextElement.FontSize="14">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <Border x:Name="Card" Margin="6,8,6,0" Padding="14,12" CornerRadius="18" Background="#F5232230" BorderBrush="#756D628C" BorderThickness="1" VerticalAlignment="Top">
-   <StackPanel>
+   <Grid>
+   <StackPanel x:Name="FullPanel">
     <DockPanel Margin="0,0,0,10">
      <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#B8A8E8" Margin="0,0,7,0"/>
      <TextBlock x:Name="Heading" Text="白龙娘 · 稍等一下" Foreground="#EDE7FC" FontSize="14" FontWeight="SemiBold"/>
@@ -26,8 +27,26 @@
      <TextBlock x:Name="TaskModel" Foreground="#BDB8CB" FontSize="14" Margin="0,7,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
      <TextBlock x:Name="Activity" Text="正在工作…" Foreground="#BEB4D7" FontSize="14" Margin="0,12,0,0" TextWrapping="Wrap"/>
      <TextBlock x:Name="TaskNote" Text="完成后会显示用量" Foreground="#A29AAF" FontSize="14" Margin="0,10,0,0" TextWrapping="Wrap"/>
+     <TextBlock x:Name="BusyQuota" Foreground="#E5DCFF" FontWeight="SemiBold" Margin="0,7,0,0" HorizontalAlignment="Right"/>
     </StackPanel>
    </StackPanel>
+   <StackPanel x:Name="MiniPanel" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center">
+    <Viewbox x:Name="MiniDragon" Width="36" Height="30" Margin="0,0,7,0">
+     <Canvas Width="48" Height="40">
+      <Path Fill="#C2AAFF" Data="M10,19 Q3,12 6,1 L18,13 M38,19 Q45,12 42,1 L30,13"/>
+      <Path Fill="#FAF8FF" Data="M9,17 Q15,9 24,10 Q33,9 39,17 L47,15 Q46,22 42,25 C44,42 4,42 6,25 Q2,22 1,15 Z"/>
+      <Path Fill="#BBA1FE" Data="M19,11 L26,5 L26,10 L31,10 L22,17 L23,12 Z"/>
+      <Path Stroke="#372A52" StrokeThickness="3.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M16,22 L16,25 M32,22 L32,25"/>
+      <Path Stroke="#745D90" StrokeThickness="1.6" Data="M21,29 Q24,32 27,29"/>
+      <Path Stroke="#FFA9BC" StrokeThickness="3" Data="M10,28 L15,28 M33,28 L38,28"/>
+     </Canvas>
+    </Viewbox>
+    <StackPanel VerticalAlignment="Center">
+     <TextBlock x:Name="MiniStatus" Foreground="{Binding Fill, ElementName=StatusDot}" TextTrimming="CharacterEllipsis"/>
+     <TextBlock Text="{Binding Text, ElementName=BusyQuota}" Foreground="#FAF8FF" FontWeight="SemiBold"/>
+    </StackPanel>
+   </StackPanel>
+   </Grid>
   </Border>
   <Grid x:Name="NotificationFrame" Margin="6,8,6,0" Height="{Binding ActualHeight, ElementName=Card}" VerticalAlignment="Top" Visibility="Collapsed" IsHitTestVisible="False">
    <Border CornerRadius="18" BorderBrush="#FFFFCE55" BorderThickness="3">

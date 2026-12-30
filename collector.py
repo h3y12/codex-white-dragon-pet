@@ -258,6 +258,7 @@ class LocalTelemetry:
         self.home = home
         self.desktop_state = desktop_state
         self.rollouts = {}
+        self.dismissed_questions = set()
         self.titles = {}
         self.next_discovery = 0
         self.read_errors = 0
@@ -341,6 +342,9 @@ class LocalTelemetry:
                 errors += 1
                 continue
             errors += rollout.bad_records
+            for ident in self.dismissed_questions.intersection(rollout.async_pending):
+                rollout.async_pending.pop(ident)
+                rollout.async_remaining.pop(ident, None)
             records = {**rollout.legacy, **rollout.records}
             for key, (ts, usage) in records.items():
                 if key in seen:
@@ -736,6 +740,12 @@ def run(args):
     destination = Path(args.state).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     local = LocalTelemetry(home)
+    try:
+        local.dismissed_questions.update(
+            destination.with_name('dismissed-questions.txt').read_text(encoding='utf-8-sig').split()
+        )
+    except (OSError, UnicodeError):
+        pass
     poller = None
     desktop_reader = None
     stop = Path(args.stop) if args.stop else None

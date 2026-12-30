@@ -96,6 +96,24 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual(local.snapshot()['status'], 'needs_input')
 
 
+    def test_dismissal_only_removes_the_selected_question(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.setup_catalog(root)
+            self.unread(root, [])
+            path = root / 'one.jsonl'
+            path.write_text(json.dumps(self.event({'id': 'one'}, 'session_meta')) + '\n', encoding='utf-8')
+            local = LocalTelemetry(root)
+            local.snapshot()
+            rollout = local.rollouts[path]
+            self.ask(rollout)
+            local.dismissed_questions.add('ask')
+            self.assertEqual(local.snapshot()['pendingInputCount'], 0)
+            self.assertNotIn('ask', rollout.async_remaining)
+            rollout.consume(self.event({'type': 'function_call', 'name': 'request_user_input_async',
+                                        'call_id': 'next', 'arguments': '{}'}))
+            self.assertEqual(local.snapshot()['pendingInputCount'], 1)
+
     def test_desktop_read_clears_even_when_inbox_is_unavailable(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); self.setup_catalog(root); self.unread(root, ['one'])

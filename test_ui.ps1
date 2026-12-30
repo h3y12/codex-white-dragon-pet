@@ -21,6 +21,15 @@ $offset = $normalized.LastIndexOf($marker)
 Assert-UI ($offset -ge 0) 'Could not locate the UI entry point'
 $setup = $normalized.Substring(0, $offset).Replace('$PSScriptRoot', ("'" + $root.Replace("'", "''") + "'"))
 . ([scriptblock]::Create($setup)) -PreviewOnly -StatePath $fixture
+Set-MinimalMode $false
+$defaults.PassPanel = $true
+function Assert-PanelInput($avatar) {
+ $hwnd = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+ Update-PanelInput ($parts.Card.PointToScreen([Windows.Point]::new($parts.Card.ActualWidth-12,15)))
+ Assert-UI (([PetDpi]::GetWindowLong($hwnd,-20) -band 32) -eq 32) 'Panel blocked clicks'
+ Update-PanelInput ($avatar.PointToScreen([Windows.Point]::new(10,10)))
+ Assert-UI (([PetDpi]::GetWindowLong($hwnd,-20) -band 32) -eq 0) 'Avatar cannot receive clicks'
+}
 $savedExpiry = $defaults.PlanExpiry
 $expiryPicker.SelectedDate = [DateTime]::new(2026,1,31)
 Assert-UI (Extend-PlanExpiry) 'Renewal did not extend the configured date'
@@ -49,6 +58,24 @@ $probe.Add_Tick({
  try {
   if ($script:phase -eq 0) {
    Assert-UI $window.IsVisible 'Window did not open'
+   $menu.PlacementTarget = $window
+   $menu.IsOpen = $true
+   $menu.UpdateLayout()
+   Assert-UI ($menu.Items[2] -eq $minimalItem -and $menu.Items[3] -eq $panelItem -and $passItem.IsVisible) 'Display toggles missing'
+   Assert-UI ($minimalItem.FontWeight -eq $panelItem.FontWeight) 'Mode should have normal weight'
+   $preview = [Windows.Media.Imaging.RenderTargetBitmap]::new([int][Math]::Ceiling($menu.ActualWidth),[int][Math]::Ceiling($menu.ActualHeight),96,96,[Windows.Media.PixelFormats]::Pbgra32)
+   $preview.Render($menu)
+   $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
+   $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($preview))
+   $stream = [IO.File]::Create((Join-Path $output 'menu.png'))
+   try { $encoder.Save($stream) } finally { $stream.Dispose() }
+   foreach ($section in @($appearanceMenu,$behaviorMenu,$planMenu)) {
+    $section.IsSubmenuOpen = $true
+    $menu.UpdateLayout()
+    Assert-UI $section.Items[0].IsVisible 'Settings submenu failed to open'
+    $section.IsSubmenuOpen = $false
+   }
+   $menu.IsOpen = $false
    Hide-PetWindow
    Assert-UI (-not $window.IsVisible) 'Window did not hide'
   } elseif ($script:phase -eq 1) {
@@ -66,6 +93,7 @@ $probe.Add_Tick({
    Assert-UI ($parts.Card.ActualHeight -gt 0) 'Card failed to render'
    Assert-UI ($parts.TaskTitle.ActualWidth -le $parts.Card.ActualWidth) 'Title exceeds card width'
    Assert-UI ($parts.Quota.Text -eq '75%') 'Quota display is incorrect'
+   Assert-UI ($parts.BusyQuota.Text -eq '75%    90%') 'Quota pair is incorrect'
    if ($status -in @('working','needs_input')) {
     Assert-UI ($parts.TaskModel.Text -eq ($labels.modelFormat -f 'gpt-6.1-sol','high')) 'Conversation model or effort is incorrect'
     Assert-UI ($parts.TaskModel.Visibility -eq 'Visible') 'Conversation model is hidden'
@@ -87,6 +115,18 @@ $probe.Add_Tick({
    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($image))
    $stream = [IO.File]::Create((Join-Path $output ($status + '.png')))
    try { $encoder.Save($stream) } finally { $stream.Dispose() }
+   Assert-PanelInput $parts.PoseStage
+   Set-MinimalMode $true
+   $window.UpdateLayout()
+   Assert-PanelInput $parts.MiniDragon
+   Assert-UI ($parts.MiniPanel.IsVisible -and !$parts.PoseStage.IsVisible -and $parts.MiniStatus.Text -eq $labels.miniStatus.$status) 'Minimal mode failed'
+   $image = New-Object Windows.Media.Imaging.RenderTargetBitmap([int]$window.Width,100,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+   $image.Render($parts.Root)
+   $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
+   $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($image))
+   $stream = [IO.File]::Create((Join-Path $output ("mini-$status.png")))
+   try { $encoder.Save($stream) } finally { $stream.Dispose() }
+   Set-MinimalMode $false
   } elseif ($script:phase -eq 6) {
    Write-Fixture 'idle'
    $data = [IO.File]::ReadAllText($fixture) | ConvertFrom-Json
@@ -99,17 +139,18 @@ $probe.Add_Tick({
    Assert-UI ($parts.PoseSymbol.Visibility -eq 'Collapsed') 'Heart did not clear after returning to idle'
   } elseif ($script:phase -eq 7) {
    Write-Fixture 'working'; $script:lastRaw = ''; Update-State
-   $defaults.Animation = $true
+   $animationItem.IsChecked = $true
+   $animationItem.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent))
+   Assert-UI ($defaults.Animation -and $animationItem.Header -eq $labels.animationOn) 'Enable animation failed'
    Update-SymbolMotion 0.25
-   if ([Windows.SystemParameters]::ClientAreaAnimation) {
-    Assert-UI ([Math]::Abs($parts.SymbolRotation.Angle) -gt 1) 'Question mark is not swaying'
-   }
+   Assert-UI ([Math]::Abs($parts.SymbolRotation.Angle) -gt 1) 'Question mark is not swaying'
    Write-Fixture 'notification'; $script:lastRaw = ''; Update-State
    Update-SymbolMotion 0.256
-   if ([Windows.SystemParameters]::ClientAreaAnimation) {
-    Assert-UI ($parts.SymbolScale.ScaleX -gt 1.1) 'Heart is not pulsing'
-   }
-   $defaults.Animation = $false; Update-SymbolMotion 0.256
+   Assert-UI ($parts.SymbolScale.ScaleX -gt 1.1) 'Heart is not pulsing'
+   $animationItem.IsChecked = $false
+   $animationItem.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent))
+   Assert-UI (!$defaults.Animation -and $animationItem.Header -eq $labels.animationOff) 'Disable animation failed'
+   Update-SymbolMotion 0.256
    Assert-UI ($parts.SymbolScale.ScaleX -eq 1 -and $parts.SymbolRotation.Angle -eq 0 -and $parts.SymbolFloat.Y -eq 0) 'Animation toggle did not reset symbol motion'
   } elseif ($script:phase -eq 8) {
    $oldAutoHide = $defaults.AutoHide; $oldDelay = $defaults.AutoHideMinutes
@@ -161,8 +202,8 @@ $probe.Add_Tick({
    Assert-UI ([Math]::Abs($personAfter - $script:personBefore) -gt 1) ("Live character: before=$script:personBefore after=$personAfter breath=$($parts.Breath.ScaleY) previous=$script:breathBefore phase=$script:personPhase time=$($watch.Elapsed.TotalSeconds) last=$script:lastMotionTime enabled=$($defaults.Animation) visible=$($window.IsVisible)")
    Assert-UI ($parts.Breath.ScaleY -eq 1) 'Character proportions changed during floating'
   } elseif ($script:phase -eq 11) {
-   Assert-UI ($menu.Items.Count -le 7) 'Top-level settings menu is too long'
-   Assert-UI ($appearanceMenu.Items.Count -eq 5 -and $behaviorMenu.Items.Count -eq 4) 'Settings grouping is incomplete'
+   Assert-UI ($menu.Items.Count -le 12) 'Top-level settings menu is too long'
+   Assert-UI ($appearanceMenu.Items.Count -eq 4 -and $behaviorMenu.Items.Contains($quotaHideItem) -and $behaviorMenu.Items.Count -eq 5) 'Settings grouping is incomplete'
    $savedQuotaHide = $defaults.HideOnQuotaExhausted
    $defaults.HideOnQuotaExhausted = $true
    $script:quotaExhausted = $false

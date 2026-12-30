@@ -17,6 +17,14 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PetDpi {
+ [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hwnd, int index);
+ [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+ public static void PassClicks(IntPtr hwnd, bool enabled) {
+  const int GWL_EXSTYLE = -20, WS_EX_TRANSPARENT = 0x20;
+  int style = GetWindowLong(hwnd, GWL_EXSTYLE);
+  int next = enabled ? style | WS_EX_TRANSPARENT : style & ~WS_EX_TRANSPARENT;
+  if (style != next) SetWindowLong(hwnd, GWL_EXSTYLE, next);
+ }
  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
  [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
@@ -55,13 +63,16 @@ $refreshPath = $stopPath + '.refresh'
 if (-not $StatePath) { $StatePath = Join-Path $runtime 'state.json' }
 $settingsPath = Join-Path $runtime 'settings.json'
 $defaults = @{ Left = $null; Top = $null; Scale = 0.6; Animation = $true; CardVisible = $true; FontSize = 12; PanelOpacity = 95; PlanExpiry = ''; AutoHide = $true; AutoHideMinutes = 30; HideOnQuotaExhausted = $true }
+$defaults.Minimal = $false
+$defaults.Animation = [Windows.SystemParameters]::ClientAreaAnimation
+$defaults.PassPanel = $true
 if (Test-Path -LiteralPath $settingsPath) {
  try {
   $saved = [IO.File]::ReadAllText($settingsPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
   foreach ($key in @($defaults.Keys)) {
    $value = $saved.$key
    if ($null -eq $value) { continue }
-   if ($key -in @('Animation','CardVisible','AutoHide','HideOnQuotaExhausted')) {
+   if ($key -in @('Animation','CardVisible','AutoHide','Minimal','HideOnQuotaExhausted','PassPanel')) {
     if ($value -is [bool]) { $defaults[$key] = $value }
    } elseif ($key -eq 'PlanExpiry') {
     if ($value -is [string]) { $defaults[$key] = $value }
@@ -87,6 +98,10 @@ $reader = New-Object Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 $parts = @{}
 foreach ($name in @('Root','Card','NotificationFrame','NotificationSweep','SweepRotation','Heading','StatusDot','IdlePanel','BusyPanel','Quota','QuotaLabel','QuotaBar','WeeklyLabel','WeeklyQuota','WeeklyBar','PrimaryReset','SecondaryReset','Tokens','PlanExpiry','PlanRemaining','ResetCreditLabel','ResetCredits','Footnote','TaskTitle','TaskModel','Activity','TaskNote','PoseStage','PoseSymbol','SymbolScale','SymbolRotation','SymbolFloat','Dragon','Breath','Float')) { $parts[$name] = $window.FindName($name) }
+$labels = [IO.File]::ReadAllText((Join-Path $petRoot 'labels.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+foreach ($name in @('FullPanel','MiniPanel','MiniStatus','MiniDragon','BusyQuota')) { $parts[$name] = $window.FindName($name) }
+$parts.BusyQuota.ToolTip = $labels.quotaHint
+$parts.MiniDragon.RenderTransform = New-Object Windows.Media.TranslateTransform
 function Load-Pose([string]$filename) {
  $bitmap = New-Object Windows.Media.Imaging.BitmapImage
  $imageStream = [IO.File]::OpenRead((Join-Path $petRoot ('assets/' + $filename)))
@@ -106,10 +121,21 @@ function Sync-PetLayout {
 function Set-PetSize([double]$size) {
  $defaults.Scale = $size
  $parts.PoseStage.Width = 212 * $size; $parts.PoseStage.Height = 294 * $size
- $window.Width = 304 + 12 * ($defaults.FontSize - 14)
+ $parts.MiniDragon.Width = 24 + 20 * $size
+ $parts.MiniDragon.Height = $parts.MiniDragon.Width * 5 / 6
+ $window.Width = if ($defaults.Minimal) { 42 + $parts.MiniDragon.Width + 7 * $defaults.FontSize } else { 304 + 12 * ($defaults.FontSize - 14) }
  Sync-PetLayout
 }
-Set-PetSize $defaults.Scale
+function Set-MinimalMode([bool]$enabled) {
+ $defaults.Minimal = $enabled
+ if ($script:panelItem) { $panelItem.IsEnabled = -not $enabled }
+ $parts.FullPanel.Visibility = $parts.PoseStage.Visibility = if ($enabled) { 'Collapsed' } else { 'Visible' }
+ $parts.MiniPanel.Visibility = if ($enabled) { 'Visible' } else { 'Collapsed' }
+ $parts.Card.Padding = if ($enabled) { '9,6' } else { '14,12' }
+ $parts.Card.Visibility = if ($enabled -or $defaults.CardVisible -or $script:status -in @('notification','needs_input')) { 'Visible' } else { 'Collapsed' }
+ Set-PetSize $defaults.Scale
+}
+Set-MinimalMode $defaults.Minimal
 $window.Left = if ($null -ne $defaults.Left) { $defaults.Left } else { $screen.Right - $window.Width - 26 }
 $window.Top = if ($null -ne $defaults.Top) { $defaults.Top } else { $screen.Bottom - $parts.Root.DesiredSize.Height - 18 }
 function Keep-InWorkArea {
@@ -123,28 +149,38 @@ function Keep-InWorkArea {
 }
 $window.Add_SourceInitialized({ Keep-InWorkArea })
 $window.Add_SizeChanged({ if ($window.IsVisible) { Keep-InWorkArea } })
-$parts.Card.Visibility = if ($defaults.CardVisible) { 'Visible' } else { 'Collapsed' }
+
 $parts.Card.Background = '#232230'
 $parts.Card.Opacity = $defaults.PanelOpacity / 100.0
 $window.Add_MouseLeftButtonDown({ if ($_.ChangedButton -eq 'Left') { try { $window.DragMove() } catch {} } })
 $window.Add_KeyDown({ if ($_.Key -eq 'Escape') { $window.Close() } })
 $menu = New-Object Windows.Controls.ContextMenu
+function New-MenuGroup([string]$title) {
+ $group = New-Object Windows.Controls.MenuItem
+ $group.Header = $title
+ return $group
+}
+$appearanceMenu = New-MenuGroup $labels.appearance
+$behaviorMenu = New-MenuGroup $labels.behavior
+$planMenu = New-MenuGroup $labels.subscription
+$minimalItem = New-Object Windows.Controls.MenuItem
+$minimalItem.Header = $labels.minimal
+$minimalItem.IsCheckable = $true
+$minimalItem.IsChecked = $defaults.Minimal
+$minimalItem.Add_Click({
+ Set-MinimalMode $minimalItem.IsChecked
+ Keep-InWorkArea
+ Save-Settings
+})
 $menu.FontSize = $defaults.FontSize
 function Add-MenuItem([string]$text, [scriptblock]$action, $parent = $menu) {
  $item = New-Object Windows.Controls.MenuItem; $item.Header = $text; $item.Add_Click($action); $parent.Items.Add($item) | Out-Null
 }
 # Labels live in UTF-8 JSON so this script also loads on Windows PowerShell 5.
-$labels = [IO.File]::ReadAllText((Join-Path $petRoot 'labels.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
 $menu.MinWidth = 220
 $menuStyle = [Windows.Style]::new([Windows.Controls.MenuItem])
 $menuStyle.Setters.Add([Windows.Setter]::new([Windows.Controls.Control]::PaddingProperty,[Windows.Thickness]::new(10,5,10,5)))
 $menu.Resources.Add([Windows.Controls.MenuItem],$menuStyle)
-$appearanceMenu = New-Object Windows.Controls.MenuItem
-$appearanceMenu.Header = $labels.menuAppearance
-$menu.Items.Add($appearanceMenu) | Out-Null
-$behaviorMenu = New-Object Windows.Controls.MenuItem
-$behaviorMenu.Header = $labels.menuBehavior
-$menu.Items.Add($behaviorMenu) | Out-Null
 function Save-Settings {
  if ($PreviewOnly) { return }
  $defaults.Left = $window.Left; $defaults.Top = $window.Top
@@ -312,23 +348,49 @@ $clearExpiry = New-Object Windows.Controls.Button
 $clearExpiry.Content = $labels.clearExpiry; $clearExpiry.Margin = [Windows.Thickness]::new(0,6,0,0)
 $clearExpiry.Add_Click({ $expiryPicker.SelectedDate = $null; $expiryPicker.Text = '' })
 $expiryPanel.Children.Add($clearExpiry) | Out-Null
-$planEditor = New-Object Windows.Controls.MenuItem
-$planEditor.StaysOpenOnClick = $true
-$planEditor.Header = $expiryPanel
-$expiryItem.Header = $labels.menuPlan
-$expiryItem.Items.Add($planEditor) | Out-Null
-$menu.Items.Add($expiryItem) | Out-Null
+$expiryItem.Header = $expiryPanel
+$planMenu.Items.Add($expiryItem) | Out-Null
+Add-MenuItem $labels.refresh { Request-PetRefresh }
 $menu.Items.Add((New-Object Windows.Controls.Separator)) | Out-Null
-Add-MenuItem $labels.togglePanel { $defaults.CardVisible = -not $defaults.CardVisible; $parts.Card.Visibility = if ($defaults.CardVisible) { 'Visible' } else { 'Collapsed' }; Sync-PetLayout; Keep-InWorkArea; Save-Settings } $appearanceMenu
-Add-MenuItem $labels.toggleAnimation { $defaults.Animation = -not $defaults.Animation; Update-NotificationOutline } $appearanceMenu
+$panelItem = New-MenuGroup $labels.togglePanel
+$panelItem.IsCheckable = $true
+$panelItem.IsChecked = $defaults.CardVisible
+$panelItem.Add_Click({
+ $defaults.CardVisible = $panelItem.IsChecked
+ Set-MinimalMode $false
+ Keep-InWorkArea
+ Save-Settings
+})
+$panelItem.IsEnabled = -not $defaults.Minimal
+$menu.Items.Add($minimalItem) | Out-Null
+$menu.Items.Add($panelItem) | Out-Null
+$passItem = New-Object Windows.Controls.MenuItem
+$passItem.Header = $labels.passPanel
+$passItem.IsCheckable = $true
+$passItem.IsChecked = $defaults.PassPanel
+$passItem.Add_Click({ $defaults.PassPanel = $passItem.IsChecked; Update-PanelInput; Save-Settings })
+$menu.Items.Add($passItem) | Out-Null
+$animationItem = New-MenuGroup $labels.animationOff
+$animationItem.IsCheckable = $true
+$animationItem.StaysOpenOnClick = $true
+$animationItem.IsChecked = $defaults.Animation
+function Update-AnimationLabel {
+ $animationItem.Header = if ($defaults.Animation) { $labels.animationOn } else { $labels.animationOff }
+}
+Update-AnimationLabel
+$animationItem.Add_Click({
+ $defaults.Animation = $animationItem.IsChecked
+ Update-AnimationLabel
+ Update-NotificationOutline
+ Save-Settings
+})
+$appearanceMenu.Items.Add($animationItem) | Out-Null
 function Request-PetRefresh {
  if (-not $PreviewOnly) {
   [IO.File]::WriteAllText($refreshPath, [Guid]::NewGuid().ToString('N'), [Text.Encoding]::UTF8)
   $parts.Heading.Text = $labels.reading
  } else { $script:lastRaw = ''; Update-State }
 }
-Add-MenuItem $labels.refresh { Request-PetRefresh }
-Add-MenuItem $labels.hidePet { Hide-PetWindow }
 $autoHideItem = New-Object Windows.Controls.MenuItem
 $autoHideItem.Header = $labels.autoHide
 $autoHideItem.IsCheckable = $true
@@ -380,7 +442,14 @@ $autostartItem.Add_Click({
  } catch { [Windows.MessageBox]::Show($_.Exception.Message, $labels.autostart) | Out-Null }
  $autostartItem.IsChecked = Test-PetAutostart $petRoot
 })
+$behaviorMenu.Items.Add((New-Object Windows.Controls.Separator)) | Out-Null
 $behaviorMenu.Items.Add($autostartItem) | Out-Null
+$menu.Items.Add((New-Object Windows.Controls.Separator)) | Out-Null
+foreach ($group in @($appearanceMenu,$behaviorMenu,$planMenu)) {
+ $menu.Items.Add($group) | Out-Null
+}
+$menu.Items.Add((New-Object Windows.Controls.Separator)) | Out-Null
+Add-MenuItem $labels.hidePet { Hide-PetWindow }
 Add-MenuItem $labels.exit { $window.Close() }
 $window.ContextMenu = $menu
 function Dispose-PetTray {
@@ -480,7 +549,7 @@ $script:secondaryBucket = $null
 function Update-NotificationOutline {
  $notification = $script:status -in @('notification', 'needs_input')
  $parts.NotificationFrame.Visibility = if ($notification) { 'Visible' } else { 'Collapsed' }
- $moving = $notification -and $window.IsVisible -and $defaults.Animation -and [Windows.SystemParameters]::ClientAreaAnimation
+ $moving = $notification -and $window.IsVisible -and $defaults.Animation
  $sweep = $parts.NotificationSweep
  $sweep.Visibility = if ($moving) { 'Visible' } else { 'Collapsed' }
  if ($moving) {
@@ -520,7 +589,7 @@ function Update-State {
   if ($raw -eq $script:lastRaw) {
    Update-ResetLabels
    Sync-PetLayout
-   if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $script:lastUpdated -gt 15) { $parts.Heading.Text = $labels.disconnected }
+   if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $script:lastUpdated -gt 15) { $parts.Heading.Text = $labels.disconnected; $parts.MiniStatus.Text = $labels.miniOffline }
    return
   }; $script:lastRaw = $raw
   $state = $raw | ConvertFrom-Json
@@ -535,7 +604,8 @@ function Update-State {
   $parts.PoseSymbol.Foreground = if ($isNotification) { '#F44366' } else { '#492C68' }
   $parts.PoseSymbol.Visibility = if ($isNotification -or $state.status -in @('thinking','working')) { 'Visible' } else { 'Collapsed' }
   # A pending message remains visible even when the normal card is collapsed.
-  $parts.Card.Visibility = if ($isNotification -or $defaults.CardVisible) { 'Visible' } else { 'Collapsed' }
+  $parts.Card.Visibility = if ($defaults.Minimal -or $isNotification -or $defaults.CardVisible) { 'Visible' } else { 'Collapsed' }
+  $parts.MiniStatus.Text = $labels.miniStatus.($state.status)
   $parts.IdlePanel.Visibility = if ($isIdle) { 'Visible' } else { 'Collapsed' }
   $parts.BusyPanel.Visibility = if ($isIdle) { 'Collapsed' } else { 'Visible' }
   $parts.Heading.Text = $labels.($state.status)
@@ -572,6 +642,8 @@ function Update-State {
   $st = if ($null -eq $sr) { '--' } else { '{0:0}%' -f $sr }
   $parts.Quota.Text = $pt
   $parts.WeeklyQuota.Text = $st
+  $parts.BusyQuota.Text = "$pt    $st"
+  $parts.TaskNote.Visibility = if ($isNotification -or $state.statusStale) { 'Visible' } else { 'Collapsed' }
   $parts.QuotaBar.Value = if ($null -eq $pr) { 0 } else { $pr }
   $parts.WeeklyBar.Value = if ($null -eq $sr) { 0 } else { $sr }
   $parts.QuotaLabel.Text = if ($rateAge -gt 180) { $labels.oldPrimary } else { $labels.primary }
@@ -589,14 +661,16 @@ function Update-State {
   if ($p.resetsAt) { $tip += "`n" + $labels.reset + [DateTimeOffset]::FromUnixTimeSeconds([long]$p.resetsAt).ToOffset([TimeSpan]::FromHours(8)).ToString('MM-dd HH:mm') }
   if ($s.resetsAt) { $tip += "`n" + $labels.weekReset + [DateTimeOffset]::FromUnixTimeSeconds([long]$s.resetsAt).ToOffset([TimeSpan]::FromHours(8)).ToString('MM-dd HH:mm') }
   $tooltipText = New-Object Windows.Controls.TextBlock
-  $tooltipText.Text = $tip; $tooltipText.FontSize = $defaults.FontSize; $tooltipText.MaxWidth = 440; $tooltipText.TextWrapping = 'Wrap'
+  $tooltipText.Text = $labels.quotaHint + "`n" + $tip; $tooltipText.FontSize = $defaults.FontSize; $tooltipText.MaxWidth = 440; $tooltipText.TextWrapping = 'Wrap'
   $parts.Card.ToolTip = $tooltipText
-  if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$state.updatedAt -gt 15) { $parts.Heading.Text = $labels.disconnected }
+  if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$state.updatedAt -gt 15) { $parts.Heading.Text = $labels.disconnected; $parts.MiniStatus.Text = $labels.miniOffline }
   Sync-PetLayout
   Update-NotificationOutline
   if (-not $PreviewOnly) {
    $dpi = [Windows.Media.VisualTreeHelper]::GetDpi($window)
    $uiState = @{ processId = $PID; scale = $defaults.Scale; status = $script:status; pose = $(if ($isNotification) { 'letter' } elseif ($isIdle) { 'idle' } else { 'thinking' }); notificationCount = $state.notificationCount; visible = $window.IsVisible; updatedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); dpiScale = $dpi.DpiScaleX; perMonitorV2 = [PetDpi]::AreDpiAwarenessContextsEqual([PetDpi]::GetThreadDpiAwarenessContext(), [IntPtr]::new(-4)); fontSize = $defaults.FontSize; fontMin = 10; fontMax = 18; panelOpacity = $defaults.PanelOpacity; primaryReset = $parts.PrimaryReset.Text; secondaryReset = $parts.SecondaryReset.Text }
+   $uiState.animation = $defaults.Animation
+   $uiState.floatY = $parts.Float.Y
    [IO.File]::WriteAllText((Join-Path $runtime 'ui.json'), ($uiState | ConvertTo-Json), [Text.Encoding]::UTF8)
   }
  } catch { $parts.Heading.Text = $labels.reading }
@@ -609,6 +683,7 @@ $stateTimer.Add_Tick({
  if (-not $PreviewOnly -and (Test-Path -LiteralPath $closeRequest)) { Remove-Item -LiteralPath $closeRequest; $window.Close(); return }
  if ($script:worker -and $script:worker.HasExited) {
   $parts.Heading.Text = $labels.collectorStopped
+  $parts.MiniStatus.Text = $labels.miniOffline
   $parts.StatusDot.Fill = '#F295AD'
   $parts.Activity.Text = $labels.collectorHelp
   $parts.TaskNote.Text = $labels.collectorHelp
@@ -656,7 +731,7 @@ function Update-PersonMotion([double]$elapsed) {
 function Update-SymbolMotion([double]$seconds) {
  $parts.SymbolScale.ScaleX = 1; $parts.SymbolScale.ScaleY = 1
  $parts.SymbolRotation.Angle = 0; $parts.SymbolFloat.Y = 0
- if (-not $defaults.Animation -or -not $window.IsVisible -or -not [Windows.SystemParameters]::ClientAreaAnimation -or $parts.PoseSymbol.Visibility -ne 'Visible') { return }
+ if (-not $defaults.Animation -or -not $window.IsVisible -or $parts.PoseSymbol.Visibility -ne 'Visible') { return }
  if ($script:status -in @('notification','needs_input')) {
   $sample = Get-MotionSample 'heart' $seconds
   $parts.SymbolScale.ScaleX = $sample.Scale
@@ -668,11 +743,23 @@ function Update-SymbolMotion([double]$seconds) {
  }
 }
 $watch = [Diagnostics.Stopwatch]::StartNew()
+function Update-PanelInput($cursor = [Windows.Forms.Cursor]::Position) {
+ if (!$window.IsVisible) { return }
+ $hwnd = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+ $pass = $defaults.PassPanel -and $parts.Card.IsVisible -and !$menu.IsOpen
+ if ($pass) {
+  $target = if ($defaults.Minimal) { $parts.MiniDragon } else { $parts.PoseStage }
+  $point = $target.PointFromScreen([Windows.Point]::new($cursor.X,$cursor.Y))
+  $pass = !([Windows.Rect]::new($target.RenderSize).Contains($point))
+ }
+ [PetDpi]::PassClicks($hwnd, $pass)
+}
 $motionTimer = New-Object Windows.Threading.DispatcherTimer
 $motionTimer.Interval = [TimeSpan]::FromMilliseconds(50)
 $motionTimer.Add_Tick({
- if ($defaults.Animation -and -not [Windows.SystemParameters]::ClientAreaAnimation) { $defaults.Animation = $false; Update-NotificationOutline }
+ Update-PanelInput
  Update-PersonMotion $watch.Elapsed.TotalSeconds
+ $parts.MiniDragon.RenderTransform.Y = $parts.Float.Y * 0.4
  Update-SymbolMotion $watch.Elapsed.TotalSeconds
 }); $motionTimer.Start()
 $script:worker = $null
