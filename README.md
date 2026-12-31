@@ -90,6 +90,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\pet.ps1 -LocalOnly
 
 除 Codex 官方只读查询外，不建立第三方网络连接，不提取或保存密钥。当前已有登录态由 Codex app-server 使用；其运行会使用正常的应用缓存目录。桌宠只在自身 `runtime/` 写入状态和设置文件。
 
+## 代码结构
+
+更新时请保留完整项目目录。桌面快捷方式仍指向 `Start.vbs`，个人设置保存在 `runtime/settings.json`。
+
+| 文件 | 职责 |
+| --- | --- |
+| `pet.ps1` | 启动窗口和采集进程，管理定时器和退出清理 |
+| `settings.ps1` | 读取、校验和保存偏好设置 |
+| `ui.ps1`、`pet.xaml` | 窗口布局、状态显示、极简模式和鼠标穿透 |
+| `menu.ps1`、`tray.ps1` | 右键菜单、套餐日期设置、托盘和自动隐藏 |
+| `animation.ps1` | 角色浮动、状态符号和通知边框动画 |
+| `collector.py` | 采集主循环及状态文件写入 |
+| `usage.py` | 增量解析会话日志，统计用量和任务状态 |
+| `notifications.py`、`desktop_state.py` | 读取桌面状态，核对未读消息和待答提问 |
+| `account.py` | 后台查询账户额度、处理超时和重试 |
+
 ## 验证
 
 ```powershell

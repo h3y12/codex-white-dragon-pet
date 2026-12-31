@@ -1,5 +1,4 @@
 import datetime as dt
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -11,9 +10,11 @@ import queue
 import argparse
 from contextlib import closing
 import sqlite3
+import account
 import collector
+import usage
 
-from collector import BEIJING, LocalTelemetry, Rollout
+from usage import BEIJING, LocalTelemetry, Rollout
 
 
 def setUpModule():
@@ -51,7 +52,7 @@ class NotificationTests(unittest.TestCase):
             (root / 'one.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events), encoding='utf-8')
             state = LocalTelemetry(root).snapshot()
             self.assertEqual(state['activeCount'], 0)
-            self.assertEqual(state['latestTaskStarted'], collector.timestamp('2026-10-06T01:00:00Z'))
+            self.assertEqual(state['latestTaskStarted'], usage.timestamp('2026-10-06T01:00:00Z'))
 
     def test_archived_unfinished_log_does_not_count_as_a_running_chat(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -59,7 +60,7 @@ class NotificationTests(unittest.TestCase):
             path = root / 'old.jsonl'
             events = [self.event({'id': 'old'}, 'session_meta'), self.event({'type': 'task_started'}, 'event_msg')]
             path.write_text(''.join(json.dumps(e) + '\n' for e in events), encoding='utf-8')
-            state = LocalTelemetry(root).snapshot(collector.timestamp('2026-10-06T01:01:00Z'))
+            state = LocalTelemetry(root).snapshot(usage.timestamp('2026-10-06T01:01:00Z'))
             self.assertEqual(state['activeCount'], 0)
             self.assertEqual(state['status'], 'idle')
 
@@ -82,7 +83,7 @@ class NotificationTests(unittest.TestCase):
             root = Path(temp); self.setup_catalog(root); self.unread(root, ['one'])
             path = root / 'one.jsonl'
             path.write_text(json.dumps(self.event({'id': 'one'}, 'session_meta')) + '\n', encoding='utf-8')
-            desktop = {'reads': {'one': False}, 'updatedAt': collector.timestamp('2026-10-06T00:00:00Z'), 'connected': False}
+            desktop = {'reads': {'one': False}, 'updatedAt': usage.timestamp('2026-10-06T00:00:00Z'), 'connected': False}
             self.assertEqual(LocalTelemetry(root, lambda: desktop).snapshot()['unreadCount'], 1)
 
     def test_sidebar_read_never_dismisses_pending_question(self):
@@ -411,11 +412,11 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(state['taskTitle'], 'add reset countdown')
 
     def test_request_summary_filters_metadata_and_file_list(self):
-        summary = collector.request_summary('# Files mentioned by the user:\nsecret-path.png\n## My request:\nAdd countdown\nplease')
+        summary = usage.request_summary('# Files mentioned by the user:\nsecret-path.png\n## My request:\nAdd countdown\nplease')
         self.assertEqual(summary, 'Add countdown please')
-        self.assertEqual(collector.request_summary('<environment_context>metadata</environment_context>'), '')
-        self.assertEqual(collector.request_summary('# AGENTS.md instructions\n<INSTRUCTIONS>defaults</INSTRUCTIONS>'), '')
-        self.assertEqual(collector.request_summary('<send_user_message_question_reply>[]</send_user_message_question_reply>'), '')
+        self.assertEqual(usage.request_summary('<environment_context>metadata</environment_context>'), '')
+        self.assertEqual(usage.request_summary('# AGENTS.md instructions\n<INSTRUCTIONS>defaults</INSTRUCTIONS>'), '')
+        self.assertEqual(usage.request_summary('<send_user_message_question_reply>[]</send_user_message_question_reply>'), '')
 
 class RegressionTests(unittest.TestCase):
     event = TelemetryTests.event
@@ -481,14 +482,14 @@ class RegressionTests(unittest.TestCase):
 
     def test_initialize_failure_closes_process(self):
         process = mock.Mock(); process.poll.return_value = None
-        with mock.patch.object(collector.shutil, 'which', return_value='codex'), mock.patch.object(collector.subprocess, 'Popen', return_value=process), mock.patch.object(collector.threading, 'Thread'), mock.patch.object(collector.AccountReader, 'call', side_effect=TimeoutError):
+        with mock.patch.object(account.shutil, 'which', return_value='codex'), mock.patch.object(account.subprocess, 'Popen', return_value=process), mock.patch.object(account.threading, 'Thread'), mock.patch.object(account.AccountReader, 'call', side_effect=TimeoutError):
             with self.assertRaises(TimeoutError):
-                collector.AccountReader(Path('.'))
+                account.AccountReader(Path('.'))
         process.terminate.assert_called_once()
         process.wait.assert_called_once()
 
     def test_calls_cancel_and_eof_without_timeout(self):
-        reader = collector.AccountReader.__new__(collector.AccountReader)
+        reader = account.AccountReader.__new__(account.AccountReader)
         reader.stop_event = threading.Event(); reader.closed = threading.Event()
         reader.messages = queue.Queue(); reader.serial = 0; reader.process = mock.Mock()
         reader.messages.put(None)
@@ -505,7 +506,7 @@ class RegressionTests(unittest.TestCase):
         def slow(home, stop):
             entered.set(); stop.wait(2)
             raise RuntimeError('cancelled')
-        with mock.patch.object(collector, 'AccountReader', side_effect=slow):
+        with mock.patch.object(account, 'AccountReader', side_effect=slow):
             poller = collector.AccountPoller(Path('.'))
             self.assertTrue(entered.wait(1))
             start = time.monotonic(); poller.snapshot()
@@ -550,7 +551,7 @@ class RegressionTests(unittest.TestCase):
             def write_and_stop(path, data):
                 original(path, data); marker.write_text('stop')
             args = argparse.Namespace(codex_home=temp, state=str(state), stop=str(marker), local_only=False, once=False)
-            with mock.patch.object(collector, 'AccountReader', side_effect=slow), mock.patch.object(collector, 'atomic_json', side_effect=write_and_stop):
+            with mock.patch.object(account, 'AccountReader', side_effect=slow), mock.patch.object(collector, 'atomic_json', side_effect=write_and_stop):
                 start = time.monotonic(); collector.run(args)
             self.assertTrue(entered.is_set())
             self.assertLess(time.monotonic() - start, 1)
@@ -558,10 +559,10 @@ class RegressionTests(unittest.TestCase):
             self.assertFalse(marker.exists())
 
     def test_reset_credit_count_uses_authoritative_count(self):
-        self.assertEqual(collector.reset_credit_count({'rateLimitResetCredits': {'availableCount': 4, 'credits': [{}]}}), 4)
-        self.assertEqual(collector.reset_credit_count({'rateLimitResetCredits': {'availableCount': 0}}), 0)
+        self.assertEqual(account.reset_credit_count({'rateLimitResetCredits': {'availableCount': 4, 'credits': [{}]}}), 4)
+        self.assertEqual(account.reset_credit_count({'rateLimitResetCredits': {'availableCount': 0}}), 0)
         for value in (None, {}, {'credits': [{}]}, {'availableCount': -1}, {'availableCount': True}, {'availableCount': '2'}):
-            self.assertIsNone(collector.reset_credit_count({'rateLimitResetCredits': value}))
+            self.assertIsNone(account.reset_credit_count({'rateLimitResetCredits': value}))
 
     def test_optional_usage_failure_preserves_quota(self):
         called = threading.Event()
@@ -571,7 +572,7 @@ class RegressionTests(unittest.TestCase):
                 return {'rateLimits': {'primary': {'usedPercent': 10}}}
             called.set(); raise RuntimeError('not supported')
         reader.call.side_effect = call
-        with mock.patch.object(collector, 'AccountReader', return_value=reader):
+        with mock.patch.object(account, 'AccountReader', return_value=reader):
             poller = collector.AccountPoller(Path('.'))
             self.assertTrue(called.wait(1))
             self.assertEqual(poller.snapshot()['rateLimits']['primary']['usedPercent'], 10)
@@ -581,18 +582,18 @@ class RegressionTests(unittest.TestCase):
 
 class AccountSafetyTests(unittest.TestCase):
     def test_error_numbers_are_not_mistaken_for_http_status(self):
-        error = collector.AccountReadError({'code': -32000,
+        error = account.AccountReadError({'code': -32000,
             'message': 'request 403 failed after 429 bytes', 'data': {'requestId': 401}})
         self.assertIsNone(error.status)
         self.assertEqual(error.category, 'endpoint_error')
-        structured = collector.AccountReadError({'code': -32000, 'message': 'denied',
+        structured = account.AccountReadError({'code': -32000, 'message': 'denied',
             'data': {'httpStatus': 403}})
         self.assertEqual(structured.category, 'auth_or_access')
 
     def poll_cycles(self, reader, count):
         clock = [0]
         delays = []
-        with mock.patch.object(collector.threading, 'Thread'):
+        with mock.patch.object(account.threading, 'Thread'):
             poller = collector.AccountPoller(Path('.'))
         def wait(delay=None):
             delays.append(delay)
@@ -601,9 +602,9 @@ class AccountSafetyTests(unittest.TestCase):
                 poller.stop_event.set()
             return poller.stop_event.is_set()
         poller.stop_event.wait = wait
-        with mock.patch.object(collector, 'AccountReader', return_value=reader), \
-                mock.patch.object(collector.time, 'monotonic', side_effect=lambda: clock[0]), \
-                mock.patch.object(collector.random, 'uniform', return_value=0):
+        with mock.patch.object(account, 'AccountReader', return_value=reader), \
+                mock.patch.object(account.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(account.random, 'uniform', return_value=0):
             poller._poll()
         return poller.snapshot(), delays
 
@@ -619,7 +620,7 @@ class AccountSafetyTests(unittest.TestCase):
 
     def test_auth_error_pauses_without_reconnecting(self):
         reader = mock.Mock()
-        reader.call.side_effect = collector.AccountReadError({'code': -32000,
+        reader.call.side_effect = account.AccountReadError({'code': -32000,
             'message': 'HTTP 401 refresh_token_reused secret-token'})
         state, delays = self.poll_cycles(reader, 10)
         self.assertEqual(delays, [None])
@@ -633,7 +634,7 @@ class AccountSafetyTests(unittest.TestCase):
         reader = mock.Mock()
         def call(method):
             if method == 'account/usage/read':
-                raise collector.AccountReadError({'code': -32601, 'message': 'Method not found'})
+                raise account.AccountReadError({'code': -32601, 'message': 'Method not found'})
             return {'rateLimits': {'primary': {'usedPercent': 10}}}
         reader.call.side_effect = call
         state, delays = self.poll_cycles(reader, 5)
@@ -652,7 +653,7 @@ class AccountSafetyTests(unittest.TestCase):
 
     def test_usage_access_denied_pauses_entire_account_connection(self):
         reader = mock.Mock()
-        reader.call.side_effect = [{}, collector.AccountReadError({'message': 'HTTP 403 Forbidden'})]
+        reader.call.side_effect = [{}, account.AccountReadError({'message': 'HTTP 403 Forbidden'})]
         state, delays = self.poll_cycles(reader, 4)
         self.assertEqual(delays, [None])
         self.assertTrue(state['accountPaused'])
@@ -669,7 +670,7 @@ class AccountSafetyTests(unittest.TestCase):
 
     def test_rate_limit_waits_for_service_delay_then_recovers(self):
         reader = mock.Mock()
-        reader.call.side_effect = [collector.AccountReadError({'message': 'HTTP 429 Too Many Requests',
+        reader.call.side_effect = [account.AccountReadError({'message': 'HTTP 429 Too Many Requests',
             'data': {'retryAfterSeconds': 1200}}), {}, {}]
         state, delays = self.poll_cycles(reader, 2)
         self.assertEqual(delays, [1200, 60])
@@ -677,8 +678,8 @@ class AccountSafetyTests(unittest.TestCase):
         self.assertTrue(state['accountConnected'])
 
     def test_repeated_failures_are_capped_and_optional_failure_backs_off(self):
-        with mock.patch.object(collector.random, 'uniform', return_value=15):
-            self.assertEqual(collector.retry_delay(100), 900)
+        with mock.patch.object(account.random, 'uniform', return_value=15):
+            self.assertEqual(account.retry_delay(100), 900)
         reader = mock.Mock()
         def call(method):
             if method == 'account/usage/read':
@@ -691,11 +692,11 @@ class AccountSafetyTests(unittest.TestCase):
         self.assertNotIn('sensitive server text', json.dumps(state))
 
     def test_rpc_error_keeps_only_safe_metadata(self):
-        reader = collector.AccountReader.__new__(collector.AccountReader)
+        reader = account.AccountReader.__new__(account.AccountReader)
         reader.stop_event = threading.Event(); reader.closed = threading.Event()
         reader.messages = queue.Queue(); reader.serial = 0; reader.process = mock.Mock()
         reader.messages.put({'id': 1, 'error': {'code': -32000, 'message': 'HTTP 403 secret-value'}})
-        with self.assertRaises(collector.AccountReadError) as raised:
+        with self.assertRaises(account.AccountReadError) as raised:
             reader.call('account/rateLimits/read')
         error = raised.exception
         self.assertEqual(error.category, 'auth_or_access')

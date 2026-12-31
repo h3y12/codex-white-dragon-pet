@@ -83,6 +83,8 @@ class DesktopStateReader:
             rows = con.execute('SELECT id, cwd, ' + source_column +
                 ' FROM threads WHERE archived=0 ORDER BY updated_at DESC')
             fallback = None
+            # Windows may store the original 8.3 path while resolve() expands it.
+            project_paths = {normalized_path(str(self.project)), normalized_path(str(self.project.resolve()))}
             for ident, cwd, source in rows:
                 if not isinstance(ident, str) or not ident:
                     continue
@@ -94,7 +96,7 @@ class DesktopStateReader:
                 if source == 'subagent' or isinstance(source, dict) and 'subagent' in source:
                     continue
                 fallback = fallback or ident
-                if isinstance(cwd, str) and normalized_path(cwd) == normalized_path(str(self.project.resolve())):
+                if isinstance(cwd, str) and normalized_path(cwd) in project_paths:
                     return ident
             if fallback:
                 return fallback

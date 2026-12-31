@@ -1,9 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$tokens = $null; $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'pet.ps1'), [ref]$tokens, [ref]$errors)
-if ($errors.Count) { throw 'PowerShell syntax errors' }
-$definitions = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Get-MotionSample','Update-PersonMotion') }, $true)
-foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
+. (Join-Path $PSScriptRoot 'animation.ps1')
 function Assert-Near([double]$a, [double]$b, [double]$tolerance, [string]$message) {
  if ([Math]::Abs($a - $b) -gt $tolerance) { throw "$message : $a versus $b" }
 }
