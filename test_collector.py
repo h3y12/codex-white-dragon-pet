@@ -170,6 +170,48 @@ class NotificationTests(unittest.TestCase):
         self.answer(r,role='assistant'); self.assertTrue(r.async_pending)
         self.answer(r); self.assertFalse(r.async_pending)
 
+    def test_next_turn_text_retires_old_question_only(self):
+        r = Rollout(Path('unused'))
+        self.ask(r)
+        r.consume(self.event({'type':'task_complete'}, 'event_msg'))
+        r.consume(self.event({'type':'task_started'}, 'event_msg'))
+        def message(text):
+            r.consume(self.event({'type':'message','role':'user','content':[{'text':text}]}))
+        message('<environment_context>auto</environment_context>')
+        self.assertTrue(r.async_pending)
+        r.consume(self.event({'type':'function_call','name':'request_user_input_async',
+                              'call_id':'new','arguments':'{}'}))
+        message('已经完成，请继续')
+        self.assertEqual(set(r.async_pending), {'new'})
+        self.assertEqual(r.async_remaining, {'new': {0}})
+
+    def test_same_turn_typed_answer_preserves_approval(self):
+        r = Rollout(Path('unused'))
+        r.consume(self.event({'type':'task_started'}, 'event_msg'))
+        self.ask(r)
+        r.consume(self.event({'type':'function_call', 'name':'request_permissions',
+                              'call_id':'permission'}))
+        reply = self.event({'type':'user_message', 'message':'已经完成'}, 'event_msg')
+        reply['timestamp'] = '2026-10-06T01:00:01Z'
+        r.consume(reply)
+        self.assertFalse(r.async_pending)
+        self.assertIn('permission', r.pending)
+
+    def test_less_than_reply_and_injected_context(self):
+        r = Rollout(Path('unused'))
+        self.ask(r)
+        r.consume(self.event({'type':'task_started'}, 'event_msg'))
+        for text in ('<app-context>metadata</app-context>', '<5 分钟'):
+            r.consume(self.event({'type':'message', 'role':'user', 'content':[{'text':text}]}))
+            self.assertEqual(bool(r.async_pending), text.startswith('<app-context>'))
+
+    def test_next_turn_partial_reply_preserves_other_items(self):
+        r = Rollout(Path('unused'))
+        self.ask(r, 2)
+        r.consume(self.event({'type':'task_started'}, 'event_msg'))
+        self.answer(r, 0)
+        self.assertEqual(r.async_remaining, {'ask': {1}})
+
     def test_partial_answers_keep_remaining_questions(self):
         r=Rollout(Path('unused')); self.ask(r,2)
         self.answer(r,0); self.assertTrue(r.async_pending)

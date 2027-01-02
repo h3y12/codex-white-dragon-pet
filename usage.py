@@ -71,6 +71,7 @@ class Rollout:
         self.pending = {}
         self.async_pending = {}
         self.async_remaining = {}
+        self.prior_questions = set()
         self.rate = None
         self.rate_time = 0
         self.child = False
@@ -114,6 +115,25 @@ class Rollout:
             stream.seek(max(0, self.offset - 256))
             self.tail = stream.read(min(256, self.offset))
             self.signature = signature
+
+    def dismiss_question(self, ident):
+        self.async_pending.pop(ident, None)
+        self.async_remaining.pop(ident, None)
+        self.prior_questions.discard(ident)
+
+    def handle_followup(self, text, summary, ts):
+        if (not summary or ts < self.started or '<send_user_message_question_reply>' in text
+                or re.match(r'^</?[a-zA-Z][\w.-]*(?:\s|/?>)', summary)):
+            return
+        # Prefer previous turns. Within a turn only infer a typed answer
+        # when there is a single outstanding question.
+        if self.prior_questions:
+            for ident in self.prior_questions.copy():
+                self.dismiss_question(ident)
+        elif len(self.async_pending) == 1:
+            ident, asked = next(iter(self.async_pending.items()))
+            if ts > asked and len(self.async_remaining[ident]) == 1:
+                self.dismiss_question(ident)
 
     def consume(self, event):
         if not isinstance(event, dict) or not isinstance(event.get('payload', {}), dict):
@@ -162,6 +182,7 @@ class Rollout:
             if isinstance(p.get('rate_limits'), dict):
                 self.rate, self.rate_time = p['rate_limits'], ts
         if kind == 'task_started':
+            self.prior_questions = set(self.async_pending)
             self.active = True
             self.stage = 'thinking'
             self.started = ts
@@ -170,8 +191,8 @@ class Rollout:
             self.active = False
             self.pending.clear()
             if kind == 'turn_aborted':
-                self.async_pending.clear()
-                self.async_remaining.clear()
+                for ident in list(self.async_pending):
+                    self.dismiss_question(ident)
         elif kind in ('error', 'task_failed'):
             self.active = False
             self.stage = 'error'
@@ -204,8 +225,7 @@ class Rollout:
                     try:
                         reply = json.loads(p.get('output', ''))
                         if isinstance(reply, dict) and (reply.get('accepted') is False or 'error' in reply):
-                            self.async_pending.pop(p.get('call_id'), None)
-                            self.async_remaining.pop(p.get('call_id'), None)
+                            self.dismiss_question(p.get('call_id'))
                     except (ValueError, TypeError):
                         pass
             elif kind == 'reasoning':
@@ -217,6 +237,8 @@ class Rollout:
         elif kind == 'user_message' and isinstance(p.get('message'), str):
             text = p['message']
         summary = request_summary(text)
+        if self.async_pending:
+            self.handle_followup(text, summary, ts)
         if summary and ts >= self.request_time:
             self.current_request = summary
             self.request_time = ts
@@ -225,8 +247,7 @@ class Rollout:
             if remaining is not None:
                 remaining.discard(index)
                 if not remaining:
-                    self.async_pending.pop(ident, None)
-                    self.async_remaining.pop(ident, None)
+                    self.dismiss_question(ident)
         if ts:
             self.last_event = max(self.last_event, ts)
 
@@ -321,8 +342,7 @@ class LocalTelemetry:
                 continue
             errors += rollout.bad_records
             for ident in self.dismissed_questions.intersection(rollout.async_pending):
-                rollout.async_pending.pop(ident)
-                rollout.async_remaining.pop(ident, None)
+                rollout.dismiss_question(ident)
             records = {**rollout.legacy, **rollout.records}
             for key, (ts, usage) in records.items():
                 if key in seen:
