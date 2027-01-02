@@ -158,6 +158,6 @@ if ($RenderPath) {
  $outStream = [IO.File]::Create($RenderPath); $encoder.Save($outStream); $outStream.Close(); $window.Close()
 } else {
  # A modal ShowDialog loop ends on Hide; keep dispatching until an explicit exit.
- if (-not ($defaults.HideOnQuotaExhausted -and $script:quotaExhausted)) { $window.Show() }
+ if (-not ($defaults.HideOnQuotaExhausted -and $script:quotaExhausted -and -not $defaults.QuotaMini)) { $window.Show() }
  [Windows.Threading.Dispatcher]::Run()
 }

@@ -29,11 +29,17 @@ function Set-PetSize([double]$size) {
  $parts.PoseStage.Width = 212 * $size; $parts.PoseStage.Height = 294 * $size
  $parts.MiniDragon.Width = 24 + 20 * $size
  $parts.MiniDragon.Height = $parts.MiniDragon.Width * 5 / 6
- $window.Width = if ($defaults.Minimal) { 42 + $parts.MiniDragon.Width + 7 * $defaults.FontSize } else { 304 + 12 * ($defaults.FontSize - 14) }
+ $window.Width = if ($script:displayMini) { 42 + $parts.MiniDragon.Width + 7 * $defaults.FontSize } else { 304 + 12 * ($defaults.FontSize - 14) }
  Sync-PetLayout
 }
 function Set-MinimalMode([bool]$enabled) {
  $defaults.Minimal = $enabled
+ $script:autoMini = ''
+ Set-DisplayedMode $enabled
+}
+function Set-DisplayedMode([bool]$enabled) {
+ $script:displayMini = $enabled
+ if ($script:minimalItem) { $minimalItem.IsChecked = $enabled }
  if ($script:panelItem) { $panelItem.IsEnabled = -not $enabled }
  $parts.FullPanel.Visibility = $parts.PoseStage.Visibility = if ($enabled) { 'Collapsed' } else { 'Visible' }
  $parts.MiniPanel.Visibility = if ($enabled) { 'Visible' } else { 'Collapsed' }
@@ -66,7 +72,7 @@ function Update-PanelInput($cursor = [Windows.Forms.Cursor]::Position) {
  $hwnd = [Windows.Interop.WindowInteropHelper]::new($window).Handle
  $pass = $defaults.PassPanel -and $parts.Card.IsVisible -and !$menu.IsOpen
  if ($pass) {
-  $target = if ($defaults.Minimal) { $parts.MiniDragon } else { $parts.PoseStage }
+  $target = if ($script:displayMini) { $parts.MiniDragon } else { $parts.PoseStage }
   $point = $target.PointFromScreen([Windows.Point]::new($cursor.X,$cursor.Y))
   $pass = !([Windows.Rect]::new($target.RenderSize).Contains($point))
  }
@@ -116,7 +122,7 @@ function Update-State {
   $parts.PoseSymbol.Foreground = if ($isNotification) { '#F44366' } else { '#492C68' }
   $parts.PoseSymbol.Visibility = if ($isNotification -or $state.status -in @('thinking','working')) { 'Visible' } else { 'Collapsed' }
   # A pending message remains visible even when the normal card is collapsed.
-  $parts.Card.Visibility = if ($defaults.Minimal -or $isNotification -or $defaults.CardVisible) { 'Visible' } else { 'Collapsed' }
+  $parts.Card.Visibility = if ($script:displayMini -or $isNotification -or $defaults.CardVisible) { 'Visible' } else { 'Collapsed' }
   $parts.MiniStatus.Text = $labels.miniStatus.($state.status)
   $parts.IdlePanel.Visibility = if ($isIdle) { 'Visible' } else { 'Collapsed' }
   $parts.BusyPanel.Visibility = if ($isIdle) { 'Collapsed' } else { 'Visible' }

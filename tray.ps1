@@ -4,13 +4,20 @@ function Dispose-PetTray {
  if ($script:trayMenu) { $script:trayMenu.Dispose(); $script:trayMenu = $null }
  if ($script:trayIcon) { $script:trayIcon.Dispose(); $script:trayIcon = $null }
 }
+function Set-AutoMini([string]$reason) {
+ $script:autoMini = $reason
+ $enabled = $defaults.Minimal -or [bool]$reason
+ if ($script:displayMini -ne $enabled) { Set-DisplayedMode $enabled }
+}
 function Show-PetWindow([switch]$Automatic) {
  $script:autoHideActivity = Get-PlanClock
+ $script:idleHidden = $false
  $window.ShowActivated = -not $Automatic
  $window.Show(); Sync-PetLayout; Keep-InWorkArea
  if (-not $Automatic) { $window.Activate() | Out-Null }
 }
-function Hide-PetWindow {
+function Hide-PetWindow([switch]$Idle) {
+ $script:idleHidden = [bool]$Idle
  Save-Settings
  $window.Hide()
 }
@@ -20,19 +27,27 @@ function Update-AutoHide($state, [double]$now = (Get-PlanClock)) {
  $newTask = $null -ne $script:autoHideLatestStart -and $started -gt $script:autoHideLatestStart
  # Older samples or catalog changes must not replay an already seen task.
  if ($null -eq $script:autoHideLatestStart -or $started -gt $script:autoHideLatestStart) { $script:autoHideLatestStart = $started }
- if (-not $defaults.AutoHide) { $script:autoHideActivity = $now; return }
- if ($script:quotaExhausted -and $defaults.HideOnQuotaExhausted) { return }
- if ($newTask) {
+ $busy = $state.activeCount -gt 0 -or $state.pendingInputCount -gt 0
+ # Quota controls visibility, but activity still resets the idle clock.
+ if (-not $defaults.AutoHide -or $newTask -or $busy) {
   $script:autoHideActivity = $now
-  if (-not $window.IsVisible) { Show-PetWindow -Automatic; $script:autoHideActivity = $now }
+  if ($script:autoMini -eq 'Idle') { Set-AutoMini '' }
  }
- if ($state.activeCount -gt 0 -or $state.pendingInputCount -gt 0) { $script:autoHideActivity = $now; return }
+ if (-not $defaults.AutoHide -or ($script:quotaExhausted -and $defaults.HideOnQuotaExhausted)) { return }
+ if ($newTask -and -not $window.IsVisible) { Show-PetWindow -Automatic; $script:autoHideActivity = $now }
+ if ($busy) { return }
  # Do not hide on a stale/disconnected sample or while the user is in the menu.
  if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$state.updatedAt -gt 15 -or $menu.IsOpen) { return }
- if ($window.IsVisible -and $now - $script:autoHideActivity -ge $defaults.AutoHideMinutes * 60) { Hide-PetWindow }
+ if ($window.IsVisible -and $now - $script:autoHideActivity -ge $defaults.AutoHideMinutes * 60) {
+  if ($defaults.IdleMini) { Set-AutoMini 'Idle' } else { Hide-PetWindow -Idle }
+ }
+}
+function Reset-QuotaAction {
+ $script:quotaExhausted = $false
+ if ($script:autoMini -eq 'Quota') { Set-AutoMini '' }
 }
 function Update-QuotaHide($state, [long]$now = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())) {
- if (-not $defaults.HideOnQuotaExhausted) { $script:quotaExhausted = $false; return }
+ if (-not $defaults.HideOnQuotaExhausted) { Reset-QuotaAction; return }
  $age = $now - [double]$state.rateUpdatedAt
  if ($state.rateUpdatedAt -le 0 -or $age -lt 0 -or $age -gt 180 -or $now - [double]$state.updatedAt -gt 15) { return }
  $known = 0; $exhausted = $false
@@ -46,9 +61,16 @@ function Update-QuotaHide($state, [long]$now = ([DateTimeOffset]::UtcNow.ToUnixT
   if ([double]$used -ge 100) { $exhausted = $true }
  }
  if ($exhausted) {
-  if (-not $script:quotaExhausted -and $window.IsVisible) { Hide-PetWindow }
+  if ($script:quotaExhausted) { return }
+  if ($defaults.QuotaMini) {
+   Set-AutoMini 'Quota'
+   if ($script:idleHidden) { Show-PetWindow -Automatic }
+  } else {
+   Set-AutoMini ''
+   if ($window.IsVisible) { Hide-PetWindow }
+  }
   $script:quotaExhausted = $true
- } elseif ($known -eq 2) { $script:quotaExhausted = $false }
+ } elseif ($known -eq 2) { Reset-QuotaAction }
 }
 function Initialize-PetTray {
  $script:tray = New-Object System.Windows.Forms.NotifyIcon

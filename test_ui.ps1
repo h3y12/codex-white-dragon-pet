@@ -22,6 +22,11 @@ Assert-UI ($offset -ge 0) 'Could not locate the UI entry point'
 $setup = $normalized.Substring(0, $offset).Replace('$PSScriptRoot', ("'" + $root.Replace("'", "''") + "'"))
 . ([scriptblock]::Create($setup)) -PreviewOnly -StatePath $fixture
 Set-MinimalMode $false
+$defaults.IdleMini = $defaults.QuotaMini = $false
+function Select-Action($group, $index) {
+ $choice = $group.Items[$index]
+ $choice.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent, $choice))
+}
 $defaults.PassPanel = $true
 function Assert-PanelInput($avatar) {
  $hwnd = [Windows.Interop.WindowInteropHelper]::new($window).Handle
@@ -186,6 +191,15 @@ $probe.Add_Tick({
    Show-PetWindow
    Update-AutoHide $sample 30000
    Assert-UI $window.IsVisible 'Disabled mode hid the pet'
+   Select-Action $autoHideItem 3
+   Assert-UI ($defaults.IdleMini -and $autoHideItem.Items[3].IsChecked -and !$autoHideItem.Items[2].IsChecked) 'Idle Mini selection failed'
+   $script:autoHideActivity = 100
+   Update-AutoHide $sample 1900
+   Assert-UI ($window.IsVisible -and $parts.MiniPanel.IsVisible -and !$defaults.Minimal) 'Idle Mini changed the saved mode'
+   $sample.latestTaskStarted = 5
+   Update-AutoHide $sample 1901
+   Assert-UI (!$parts.MiniPanel.IsVisible -and $parts.PoseStage.IsVisible) 'New task did not restore full mode'
+   Select-Action $autoHideItem 2
    $defaults.AutoHide = $oldAutoHide; $defaults.AutoHideMinutes = $oldDelay
   } elseif ($script:phase -eq 9) {
    Write-Fixture 'working'; $script:lastRaw = ''; Update-State
@@ -244,6 +258,49 @@ $probe.Add_Tick({
    $sample.rateLimits.secondary.usedPercent = 100
    Update-QuotaHide $sample $quotaNow
    Assert-UI $window.IsVisible 'Disabled quota-hide mode hid the pet'
+   Select-Action $quotaHideItem 3
+   Assert-UI ($defaults.QuotaMini -and !$defaults.IdleMini) 'Quota choice changed idle setting'
+   $sample.rateLimits.primary = @{usedPercent=10;resetsAt=$quotaNow+3600}
+   Update-QuotaHide $sample $quotaNow
+   Update-AutoHide $activity
+   Assert-UI ($window.IsVisible -and $parts.MiniPanel.IsVisible -and !$defaults.Minimal) 'Quota Mini failed'
+   $sample.rateLimits.secondary.usedPercent = 10
+   Update-QuotaHide $sample $quotaNow
+   Assert-UI (!$parts.MiniPanel.IsVisible) 'Recovered quota did not restore full mode'
+   $script:autoHideActivity = 100
+   $sample.rateLimits.secondary.usedPercent = 100
+   Update-QuotaHide $sample $quotaNow
+   Update-AutoHide $activity 20000
+   $activity.activeCount = 0
+   $activity.pendingInputCount = 1
+   Update-AutoHide $activity 40000
+   $activity.pendingInputCount = 0
+   $sample.rateLimits.secondary.usedPercent = 10
+   Update-QuotaHide $sample $quotaNow
+   Update-AutoHide $activity 40001
+   Assert-UI ($window.IsVisible -and $parts.PoseStage.IsVisible) 'Quota recovery ignored recent input wait'
+
+   Hide-PetWindow -Idle
+   $sample.rateLimits.secondary.usedPercent = 100
+   Update-QuotaHide $sample $quotaNow
+   Assert-UI ($window.IsVisible -and $parts.MiniPanel.IsVisible) 'Quota Mini did not override idle hiding'
+   $sample.rateLimits.secondary.usedPercent = 10
+   Update-QuotaHide $sample $quotaNow
+   Hide-PetWindow
+   $sample.rateLimits.secondary.usedPercent = 100
+   Update-QuotaHide $sample $quotaNow
+   Assert-UI (!$window.IsVisible) 'Quota Mini undid a manual hide'
+   $sample.rateLimits.secondary.usedPercent = 10
+   Update-QuotaHide $sample $quotaNow
+   Show-PetWindow
+   Set-MinimalMode $true
+   $sample.rateLimits.secondary.usedPercent = 100
+   Update-QuotaHide $sample $quotaNow
+   $sample.rateLimits.secondary.usedPercent = 10
+   Update-QuotaHide $sample $quotaNow
+   Assert-UI ($parts.MiniPanel.IsVisible -and $defaults.Minimal) 'Manual Mini preference lost'
+   Set-MinimalMode $false
+   Select-Action $quotaHideItem 2
    $defaults.HideOnQuotaExhausted = $savedQuotaHide
    $defaults.AutoHide = $oldAutoHide
    $menu.PlacementTarget = $parts.Root

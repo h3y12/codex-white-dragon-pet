@@ -13,6 +13,7 @@ $minimalItem.Header = $labels.minimal
 $minimalItem.IsCheckable = $true
 $minimalItem.IsChecked = $defaults.Minimal
 $minimalItem.Add_Click({
+ $script:autoHideActivity = Get-PlanClock
  Set-MinimalMode $minimalItem.IsChecked
  Keep-InWorkArea
  Save-Settings
@@ -229,15 +230,51 @@ function Request-PetRefresh {
   $parts.Heading.Text = $labels.reading
  } else { $script:lastRaw = ''; Update-State }
 }
-$autoHideItem = New-Object Windows.Controls.MenuItem
-$autoHideItem.Header = $labels.autoHide
-$autoHideItem.IsCheckable = $true
-$autoHideItem.IsChecked = $defaults.AutoHide
-$autoHideItem.Add_Click({
- $defaults.AutoHide = [bool]$autoHideItem.IsChecked
- $script:autoHideActivity = Get-PlanClock
- Save-Settings
-})
+function Sync-ActionMenu($group) {
+ $enabled = $defaults[$group.Tag.EnabledKey]
+ $mini = $defaults[$group.Tag.MiniKey]
+ $group.Tag.Toggle.IsChecked = $enabled
+ $group.Tag.Hide.IsChecked = -not $mini
+ $group.Tag.Mini.IsChecked = $mini
+ $action = if (-not $enabled) { $labels.actionOff } elseif ($mini) { $group.Tag.Mini.Header } else { $group.Tag.Hide.Header }
+ $group.Header = $labels.actionSummary -f $group.Tag.Title, $action
+}
+function New-ActionMenu($title, $enabledKey, $miniKey) {
+ $group = New-MenuGroup $title
+ $group.Tag = @{Title=$title; EnabledKey=$enabledKey; MiniKey=$miniKey}
+ $group.Tag.Toggle = New-MenuGroup $labels.enableAction
+ $group.Tag.Hide = New-MenuGroup $labels.hidePet
+ $group.Tag.Mini = New-MenuGroup $labels.switchMini
+ foreach ($choice in @($group.Tag.Toggle, $group.Tag.Hide, $group.Tag.Mini)) {
+  $choice.IsCheckable = $true
+  $choice.StaysOpenOnClick = $true
+  $choice.Add_Click({
+   $parentMenu = $this.Parent
+   $keys = $parentMenu.Tag
+   if ($this -eq $keys.Toggle) {
+    $defaults[$keys.EnabledKey] = [bool]$this.IsChecked
+   } else {
+    $defaults[$keys.EnabledKey] = $true
+    $defaults[$keys.MiniKey] = $this -eq $keys.Mini
+   }
+   Sync-ActionMenu $parentMenu
+   if ($keys.MiniKey -eq 'IdleMini') {
+    $script:autoHideActivity = Get-PlanClock
+    if ($script:autoMini -eq 'Idle') { Set-AutoMini '' }
+   } else {
+    Reset-QuotaAction
+    $script:lastRaw = ''
+    Update-State
+   }
+   Save-Settings
+  })
+  $group.Items.Add($choice) | Out-Null
+  if ($choice -eq $group.Tag.Toggle) { $group.Items.Add((New-Object Windows.Controls.Separator)) | Out-Null }
+ }
+ Sync-ActionMenu $group
+ return $group
+}
+$autoHideItem = New-ActionMenu $labels.autoHide 'AutoHide' 'IdleMini'
 $behaviorMenu.Items.Add($autoHideItem) | Out-Null
 $autoHideDelayItem = New-Object Windows.Controls.MenuItem
 $autoHideDelayItem.StaysOpenOnClick = $true
@@ -253,20 +290,13 @@ $autoHideDelaySlider.Add_ValueChanged({
  $defaults.AutoHideMinutes = [int]$autoHideDelaySlider.Value
  $autoHideDelayLabel.Text = $labels.autoHideDelay -f $defaults.AutoHideMinutes
  $script:autoHideActivity = Get-PlanClock
+ if ($script:autoMini -eq 'Idle') { Set-AutoMini '' }
  Save-Settings
 })
 $autoHideDelayPanel.Children.Add($autoHideDelaySlider) | Out-Null
 $autoHideDelayItem.Header = $autoHideDelayPanel
 $behaviorMenu.Items.Add($autoHideDelayItem) | Out-Null
-$quotaHideItem = New-Object Windows.Controls.MenuItem
-$quotaHideItem.Header = $labels.hideOnQuotaExhausted
-$quotaHideItem.IsCheckable = $true
-$quotaHideItem.IsChecked = $defaults.HideOnQuotaExhausted
-$quotaHideItem.Add_Click({
- $defaults.HideOnQuotaExhausted = [bool]$quotaHideItem.IsChecked
- if (-not $defaults.HideOnQuotaExhausted) { $script:quotaExhausted = $false }
- $script:lastRaw = ''; Update-State; Save-Settings
-})
+$quotaHideItem = New-ActionMenu $labels.hideOnQuotaExhausted 'HideOnQuotaExhausted' 'QuotaMini'
 $behaviorMenu.Items.Add($quotaHideItem) | Out-Null
 $autostartItem = New-Object Windows.Controls.MenuItem
 $autostartItem.Header = $labels.autostart
